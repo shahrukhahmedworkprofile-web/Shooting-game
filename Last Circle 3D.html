@@ -1,0 +1,316 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Last Circle 3D</title>
+<meta name="claude:search" content="Last Circle 3D is a retro browser shooting arena. You enter a name, pick a character and fight 19 other players or bots with unlimited ammo. Every player has a name and life bar overhead.">
+<style>
+:root{color-scheme:light;--panel:#fbfcf6;--ink:#1f2a1d}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--panel:#222b20;--ink:#e6ecdd}}
+:root[data-theme="dark"]{color-scheme:dark;--panel:#222b20;--ink:#e6ecdd}
+html,body{margin:0;height:100%;overflow:hidden;background:#8fc7e8;color:var(--ink);font:15px monospace}
+canvas{display:block}
+#menu,#hud{position:fixed;background:var(--panel);border-radius:4px}
+#menu{top:50%;left:50%;transform:translate(-50%,-50%);width:min(340px,82%);padding:20px;text-align:center}
+#hud{left:10px;top:10px;padding:8px 12px}
+#aim{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);font-size:26px;color:#fff;pointer-events:none}
+input,button{font:bold 15px monospace;padding:9px;border-radius:4px;border:2px solid #888;margin:4px;cursor:pointer}
+.pick.active{outline:3px solid #e8a317}
+#start_button{background:#e8a317;color:#1f2a1d;border:0;padding:12px 28px}
+</style>
+</head>
+<body>
+<div id="aim">+</div>
+<div id="hud"></div>
+<div id="menu">
+  <h2 id="message">Last Circle 3D</h2>
+  <input id="player_name" maxlength="12" placeholder="Your name">
+  <p>Select your player</p>
+  <div id="picks"></div>
+  <p>WASD to move. Mouse or arrow keys to turn. Click or Space to shoot.</p>
+  <button id="start_button">Start game</button>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jquery/3.7.1/jquery.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const characters = [['Soldier', 0x3f6b35], ['Ninja', 0x222222], ['Medic', 0xeeeeee], ['Raider', 0xc0392b]];
+const total_players = 20, half_size = 60;
+let room = null, me = null, selected = 0, life = 0, kills = 0, yaw = 0, cooldown = 0, last_time = 0, last_sync = 0;
+let bots = [], peers = [], hits = {}, keys = {}, mouse_down = false;
+const meshes = {}, tracers = [], walls = [];
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x8fc7e8);
+const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.1, 300);
+const renderer = new THREE.WebGLRenderer();
+renderer.setSize(innerWidth, innerHeight);
+document.body.prepend(renderer.domElement);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x445533, 1));
+
+function box(w, h, d, color, x, y, z, parent = scene) {
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), new THREE.MeshLambertMaterial({ color }));
+  mesh.position.set(x, y, z);
+  parent.add(mesh);
+  return mesh;
+}
+
+box(half_size * 2, 1, half_size * 2, 0x6f8f4e, 0, -0.5, 0);
+let seed = 7;
+const seeded = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+for (let i = 0; i < 28; i++) {
+  const wall = { x: seeded() * 100 - 50, z: seeded() * 100 - 50, w: 3 + seeded() * 6, d: 3 + seeded() * 6 };
+  walls.push(wall);
+  box(wall.w, 4, wall.d, i % 2 ? 0x8a7a66 : 0xa8917a, wall.x, 2, wall.z);
+}
+
+const blocked = (x, z, r) => walls.some(w => Math.abs(x - w.x) < w.w / 2 + r && Math.abs(z - w.z) < w.d / 2 + r);
+
+function spawn() {
+  let x, z;
+  do { x = Math.random() * 110 - 55; z = Math.random() * 110 - 55; } while (blocked(x, z, 1));
+  return { x, z };
+}
+
+function move(p, dx, dz) {
+  const limit = half_size - 1;
+  const x = Math.max(-limit, Math.min(limit, p.x + dx));
+  const z = Math.max(-limit, Math.min(limit, p.z + dz));
+  if (!blocked(x, p.z, 0.6)) p.x = x;
+  if (!blocked(p.x, z, 0.6)) p.z = z;
+}
+
+const my_peer = () => (peers.find(p => p.sameTab) || { peer: 'solo' }).peer;
+const humans = () => peers.filter(p => !p.sameTab && p.presence.player).map(p => ({ ...p.presence.player }));
+
+function host_peer() {
+  const ids = peers.filter(p => p.presence.player && !p.sameTab).map(p => p.peer);
+  if (me) ids.push(my_peer());
+  return ids.sort()[0];
+}
+
+function damage_taken(id) {
+  let total = hits[id] || 0;
+  peers.forEach(p => { if (!p.sameTab && p.presence.hits) total += Number(p.presence.hits[id]) || 0; });
+  return total;
+}
+
+function all_players() {
+  const list = humans();
+  if (me) list.push(me);
+  bots.slice(0, Math.max(0, total_players - list.length)).forEach(b => list.push(b));
+  list.forEach(p => p.health = Math.max(0, 100 - damage_taken(p.id)));
+  return list;
+}
+
+function make_bot(i, generation) {
+  return { ...spawn(), slot: i, generation, id: `bot_${i}_${generation}`, name: `Bot ${i + 1}`, type: i % 4, angle: Math.random() * 6.28 };
+}
+for (let i = 0; i < total_players; i++) bots.push(make_bot(i, 0));
+
+function fire(shooter, damage, list) {
+  const dx = Math.sin(shooter.angle), dz = Math.cos(shooter.angle);
+  let distance = 0, victim = null;
+  while (distance < 45 && !victim) {
+    distance += 0.5;
+    const x = shooter.x + dx * distance, z = shooter.z + dz * distance;
+    if (blocked(x, z, 0)) break;
+    victim = list.find(p => p !== shooter && p.health > 0 && Math.hypot(p.x - x, p.z - z) < 1);
+  }
+  add_tracer(shooter, distance);
+  if (!victim) return;
+  hits[victim.id] = (hits[victim.id] || 0) + damage;
+  if (shooter === me && victim.health <= damage) kills++;
+}
+
+function add_tracer(p, distance) {
+  const tracer = box(0.08, 0.08, distance, 0xffe66d, p.x + Math.sin(p.angle) * distance / 2, 1.3, p.z + Math.cos(p.angle) * distance / 2);
+  tracer.rotation.y = p.angle;
+  tracers.push({ mesh: tracer, life: 0.06 });
+}
+
+function make_mesh(type) {
+  const group = new THREE.Group();
+  const color = characters[type] ? characters[type][1] : characters[0][1];
+  box(0.9, 1.1, 0.6, color, 0, 1.15, 0, group);
+  box(0.6, 0.6, 0.6, 0xe0ac69, 0, 2, 0, group);
+  box(0.3, 0.6, 0.3, 0x333844, -0.25, 0.3, 0, group);
+  box(0.3, 0.6, 0.3, 0x333844, 0.25, 0.3, 0, group);
+  box(0.65, 0.2, 0.65, color, 0, 2.35, 0, group);
+  box(0.15, 0.15, 1.1, 0x111111, 0.55, 1.3, 0.5, group);
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 64;
+  const label = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(canvas) }));
+  label.scale.set(3, 0.75, 1);
+  label.position.y = 3.2;
+  group.add(label);
+  group.userData = { label, canvas, text: '' };
+  scene.add(group);
+  return group;
+}
+
+function draw_label(mesh, p) {
+  const { label, canvas } = mesh.userData;
+  const text = `${p.name}|${Math.ceil(p.health)}`;
+  if (mesh.userData.text === text) return;
+  mesh.userData.text = text;
+  const ctx = canvas.getContext('2d');
+  ctx.clearRect(0, 0, 256, 64);
+  ctx.font = 'bold 28px monospace';
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#000';
+  ctx.fillText(String(p.name).slice(0, 12), 128, 28);
+  ctx.fillRect(48, 40, 160, 18);
+  ctx.fillStyle = p.health > 40 ? '#3ddc55' : '#ff4040';
+  ctx.fillRect(51, 43, 154 * p.health / 100, 12);
+  label.material.map.needsUpdate = true;
+}
+
+function update_bots(list, dt) {
+  bots.forEach(bot => {
+    if (!list.includes(bot)) return;
+    if (bot.health <= 0) return Object.assign(bot, make_bot(bot.slot, bot.generation + 1));
+    const targets = list.filter(p => p !== bot && p.health > 0);
+    const distance_to = p => Math.hypot(p.x - bot.x, p.z - bot.z);
+    const target = targets.sort((a, b) => distance_to(a) - distance_to(b))[0];
+    if (!target) return;
+    const range = distance_to(target);
+    bot.angle = Math.atan2(target.x - bot.x, target.z - bot.z);
+    const heading = range > 12 ? bot.angle : bot.angle + 1.6;
+    const before = bot.x + bot.z;
+    move(bot, Math.sin(heading) * 4 * dt, Math.cos(heading) * 4 * dt);
+    if (before === bot.x + bot.z) move(bot, Math.cos(heading) * 4 * dt, -Math.sin(heading) * 4 * dt);
+    if (range < 25 && Math.random() < dt * 0.8) {
+      const aim = bot.angle;
+      bot.angle += (Math.random() - 0.5) * 0.25;
+      fire(bot, 7, list);
+      bot.angle = aim;
+    }
+  });
+}
+
+function read_host() {
+  const host = peers.find(p => p.peer === host_peer());
+  if (!host || host.sameTab || !Array.isArray(host.presence.bots)) return;
+  host.presence.bots.forEach(([x, z, angle, generation], i) => {
+    if (bots[i]) Object.assign(bots[i], { x, z, angle, generation, id: `bot_${i}_${generation}` });
+  });
+}
+
+function sync(time) {
+  if (!room || time - last_sync < 100) return;
+  last_sync = time;
+  const round = n => Math.round(n * 10) / 10;
+  const is_host = me && host_peer() === my_peer();
+  room.presence({
+    player: me && { id: me.id, name: me.name, type: me.type, x: round(me.x), z: round(me.z), angle: round(me.angle), shooting: me.shooting },
+    bots: is_host ? bots.map(b => [round(b.x), round(b.z), round(b.angle), b.generation]) : null,
+    hits
+  }).catch(() => {});
+}
+
+function start_game() {
+  const name = $('#player_name').val().trim() || 'Player';
+  me = { ...spawn(), id: `${my_peer()}_${++life}`, name, type: selected, angle: 0, shooting: false };
+  kills = 0;
+  keys = {};
+  mouse_down = false;
+  $('#menu').hide();
+  try { renderer.domElement.requestPointerLock()?.catch?.(() => {}); } catch (error) {}
+}
+
+function end_game() {
+  me = null;
+  document.exitPointerLock?.();
+  $('#message').text(`You were eliminated. Kills: ${kills}`);
+  $('#start_button').text('Play again');
+  $('#menu').show();
+}
+
+function game_loop(time) {
+  requestAnimationFrame(game_loop);
+  const dt = Math.min(0.05, (time - last_time) / 1000);
+  last_time = time;
+  read_host();
+  const list = all_players();
+  if (!host_peer() || host_peer() === my_peer()) { if (me) update_bots(list, dt); }
+
+  if (me && me.health <= 0) end_game();
+  if (me) {
+    yaw += ((keys.arrowleft ? 1 : 0) - (keys.arrowright ? 1 : 0)) * 2.5 * dt;
+    me.angle = yaw;
+    const forward = (keys.w ? 1 : 0) - (keys.s ? 1 : 0);
+    const side = (keys.d ? 1 : 0) - (keys.a ? 1 : 0);
+    const step = 9 * dt / (Math.hypot(forward, side) || 1);
+    move(me, (Math.sin(yaw) * forward - Math.cos(yaw) * side) * step, (Math.cos(yaw) * forward + Math.sin(yaw) * side) * step);
+    cooldown -= dt;
+    me.shooting = mouse_down || !!keys.space;
+    if (me.shooting && cooldown <= 0) { cooldown = 0.2; fire(me, 12, list); }
+    camera.position.set(me.x - Math.sin(yaw) * 6, 4.5, me.z - Math.cos(yaw) * 6);
+    camera.lookAt(me.x + Math.sin(yaw) * 8, 1.5, me.z + Math.cos(yaw) * 8);
+  } else {
+    camera.position.set(0, 55, 60);
+    camera.lookAt(0, 0, 0);
+  }
+
+  const seen = {};
+  list.forEach(p => {
+    if (p.health <= 0) return;
+    seen[p.id] = true;
+    const mesh = meshes[p.id] || (meshes[p.id] = make_mesh(p.type));
+    mesh.position.set(p.x, 0, p.z);
+    mesh.rotation.y = p.angle;
+    draw_label(mesh, p);
+    if (p !== me && p.shooting && Math.random() < dt * 5) add_tracer(p, 8);
+  });
+  Object.keys(meshes).forEach(id => {
+    if (!seen[id]) { scene.remove(meshes[id]); delete meshes[id]; }
+  });
+  for (let i = tracers.length - 1; i >= 0; i--) {
+    if ((tracers[i].life -= dt) <= 0) {
+      scene.remove(tracers[i].mesh);
+      tracers[i].mesh.geometry.dispose();
+      tracers.splice(i, 1);
+    }
+  }
+
+  const real = humans().length + (me ? 1 : 0);
+  $('#hud').text(`${me ? `Life ${Math.ceil(me.health)} | Kills ${kills} | ` : ''}Real players ${real} | Bots ${Math.max(0, total_players - real)}`);
+  sync(time);
+  renderer.render(scene, camera);
+}
+
+characters.forEach(([name], i) => {
+  $('<button class="pick">').text(name).toggleClass('active', i === 0).appendTo('#picks').on('click', function () {
+    selected = i;
+    $('.pick').removeClass('active');
+    $(this).addClass('active');
+  });
+});
+$('#start_button').on('click', function () { this.blur(); start_game(); });
+$(document).on('keydown keyup', e => {
+  if (!me) return;
+  keys[e.code.replace('Key', '').toLowerCase()] = e.type === 'keydown';
+  if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault();
+});
+$(renderer.domElement).on('mousedown', () => mouse_down = true);
+$(window).on('mouseup', () => mouse_down = false).on('blur', () => { keys = {}; mouse_down = false; });
+$(document).on('mousemove', e => {
+  if (me && (document.pointerLockElement || mouse_down)) yaw -= (e.originalEvent.movementX || 0) * 0.003;
+});
+$(window).on('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+window.claude?.use('room').then(result => {
+  if (!result) return;
+  room = result;
+  room.onPeers(change => peers = change.peers);
+});
+requestAnimationFrame(game_loop);
+</script>
+</body>
+</html>
