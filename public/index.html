@@ -18,6 +18,7 @@ button{cursor:pointer;background:#c8901c}button:disabled{opacity:.4}
 #aim{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);font-size:28px;pointer-events:none}
 #cup{font-size:70px;display:none}
 #scope{position:fixed;inset:0;background:radial-gradient(circle,transparent 0 34vh,#000 34.3vh)}#scope::before,#scope::after{content:"";position:absolute;background:#000;left:50%;top:0;width:1px;height:100%}#scope::after{left:0;top:50%;width:100%;height:1px}#scope[hidden]{display:none}
+body,input,button{font-family:ui-monospace,Consolas,monospace!important}#menu,#hud,.slot,input,button{border-radius:0!important;border:3px solid #222!important;box-shadow:inset 3px 3px #ffffff33,inset -3px -3px #0006}#menu{background:#5b4a37ee!important}h1{color:#ffe14d!important;text-shadow:4px 4px #3a2a10}button{background:#6f8f3f!important}.slot.active,.avatar.active{border-color:#ffe14d!important}
 </style>
 </head>
 <body>
@@ -39,8 +40,6 @@ button{cursor:pointer;background:#c8901c}button:disabled{opacity:.4}
 <script src="/world.js"></script>
 <script type="module">
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { clone } from 'three/addons/utils/SkeletonUtils.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 const world = window.world;
 const guns = {
@@ -62,17 +61,16 @@ renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
 renderer.setSize(innerWidth, innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-renderer.toneMapping = THREE.ACESFilmicToneMapping;
 document.body.prepend(renderer.domElement);
 const scene = new THREE.Scene();
-scene.fog = new THREE.Fog(0xc9d6e2, 60, 230);
+scene.fog = new THREE.Fog(0xaee2ff, 80, 240);
 const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.1, 600);
-scene.add(new THREE.HemisphereLight(0xcfe4ff, 0x6b6248, 1.6));
-const sun = new THREE.DirectionalLight(0xffdfae, 2.8);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x9a8f6a, 2.2));
+const sun = new THREE.DirectionalLight(0xfff4d6, 1.8);
 sun.position.set(60, 55, 30);
 sun.castShadow = true;
 Object.assign(sun.shadow.camera, { left: -85, right: 85, top: 85, bottom: -85, far: 220 });
-sun.shadow.mapSize.set(4096, 4096);
+sun.shadow.mapSize.set(2048, 2048);
 sun.shadow.bias = -0.0005;
 scene.add(sun);
 
@@ -84,33 +82,20 @@ function paint_canvas(size, draw) {
   map.colorSpace = THREE.SRGBColorSpace;
   return map;
 }
-// cloudy sky
-const sky = paint_canvas(1024, (ctx, size) => {
-  const fade = ctx.createLinearGradient(0, 0, 0, size / 2);
-  fade.addColorStop(0, '#3f77c4');
-  fade.addColorStop(1, '#c9d6e2');
-  ctx.fillStyle = fade;
-  ctx.fillRect(0, 0, size, size);
-  for (let i = 0; i < 1200; i++) {
-    ctx.fillStyle = 'rgba(255,255,255,.035)';
-    ctx.beginPath();
-    ctx.ellipse((i % 30) * 37 + Math.random() * 90, 140 + (i % 7) * 40 + Math.random() * 30, 20 + Math.random() * 45, 6 + Math.random() * 14, 0, 0, 7);
-    ctx.fill();
-  }
-});
-sky.mapping = THREE.EquirectangularReflectionMapping;
+const sky = new THREE.Color(0x87d3ff);
 scene.background = sky;
-
-const loader = new THREE.TextureLoader();
-function photo(file, color = 0xffffff, bump) {
-  const load = name => {
-    const map = loader.load(`/assets/${name}`);
-    map.wrapS = map.wrapT = THREE.RepeatWrapping;
-    return map;
-  };
-  const map = load(file);
-  map.colorSpace = THREE.SRGBColorSpace;
-  return new THREE.MeshStandardMaterial({ map, color, roughness: 0.9, bumpMap: bump ? load(bump) : null, bumpScale: 3 });
+// 16 pixel tiles with no smoothing give the block look
+function pixels(colors, lines) {
+  const map = paint_canvas(16, ctx => {
+    for (let x = 0; x < 16; x++) for (let y = 0; y < 16; y++) {
+      const mortar = lines && (y % 4 === 3 || (x + (Math.floor(y / 4) % 2) * 4) % 8 === 7);
+      ctx.fillStyle = mortar ? lines : colors[Math.floor(Math.random() * colors.length)];
+      ctx.fillRect(x, y, 1, 1);
+    }
+  });
+  map.magFilter = THREE.NearestFilter;
+  map.wrapS = map.wrapT = THREE.RepeatWrapping;
+  return new THREE.MeshLambertMaterial({ map });
 }
 const paint = (color, metalness = 0, roughness = 0.85) => new THREE.MeshStandardMaterial({ color, metalness, roughness });
 function add(geometry, material, x, y, z, parent = scene) {
@@ -122,19 +107,18 @@ function add(geometry, material, x, y, z, parent = scene) {
 }
 const box = (w, h, d, material, x, y, z, parent) => add(new THREE.BoxGeometry(w, h, d), material, x, y, z, parent);
 const rod = (r, length, material, x, y, z, parent) => {
-  const mesh = add(new THREE.CylinderGeometry(r, r, length, 14), material, x, y, z, parent);
-  mesh.rotation.x = Math.PI / 2;
-  return mesh;
+  return box(r * 2, r * 2, length, material, x, y, z, parent);
 };
 
-const grass = photo('grasslight-big.jpg', 0xd8d2b0);
-grass.map.repeat.set(70, 70);
+const grass = pixels(['#6cc04a', '#62b442', '#76cb52', '#59a83b']);
+grass.map.repeat.set(250, 250);
 add(new THREE.PlaneGeometry(500, 500), grass, 0, 0, 0).rotation.x = -Math.PI / 2;
 for (const along of [true, false]) add(new THREE.PlaneGeometry(along ? 140 : 6, along ? 6 : 140), paint(0x55565a), 0, along ? 0.03 : 0.04, along ? 22 : -22).rotation.x = -Math.PI / 2;
 
 const materials = {
-  wall0: photo('brick_diffuse.jpg', 0xffffff, 'brick_bump.jpg'), wall1: photo('brick_diffuse.jpg', 0xd9cfc0, 'brick_bump.jpg'),
-  wall2: photo('brick_diffuse.jpg', 0x9db0bd, 'brick_bump.jpg'), floor: paint(0x8a6a48), stair: paint(0x9a9a96), roof: paint(0x3d4046, 0.3)
+  wall0: pixels(['#c9573f', '#bd4f39', '#d46349'], '#e8d6c0'), wall1: pixels(['#c99a5b', '#bd8e51', '#d4a667'], '#8a6436'),
+  wall2: pixels(['#9aa3ad', '#8d96a0', '#a8b1ba'], '#6b737c'), floor: pixels(['#b0824d', '#a47843'], '#7c5a32'),
+  stair: pixels(['#a9a9a9', '#999999', '#b5b5b5']), roof: pixels(['#5b4a8a', '#52427e', '#655396'], '#3d3160')
 };
 // one merged mesh per material keeps draw calls low
 for (const kind in materials) {
@@ -145,8 +129,8 @@ for (const kind in materials) {
   });
   add(mergeGeometries(parts), materials[kind], 0, 0, 0);
 }
-const glass = new THREE.MeshStandardMaterial({ color: 0x9fd0ea, metalness: 0.9, roughness: 0.05, envMap: sky, transparent: true, opacity: 0.28, depthWrite: false });
-const frame = paint(0xe9e6df), panes = [], frames = [];
+const glass = new THREE.MeshStandardMaterial({ color: 0xbfefff, transparent: true, opacity: 0.28, depthWrite: false });
+const frame = paint(0xffffff), panes = [], frames = [];
 world.houses.forEach(h => {
   for (let level = 0; level < 3; level++) for (const side of [-1, 1]) for (const offset of [-2.8, 2.8]) for (const along of [true, false]) {
     const x = h.x + (along ? offset : side * 6), z = h.z + (along ? side * 6 : offset), y = level * world.floor_height;
@@ -158,34 +142,25 @@ world.houses.forEach(h => {
 add(mergeGeometries(frames), frame, 0, 0, 0);
 add(mergeGeometries(panes), glass, 0, 0, 0).castShadow = false;
 
-// trees made of many textured leaf cards
-const leaf = paint_canvas(256, ctx => {
-  for (let i = 0; i < 260; i++) {
-    const angle = Math.random() * 6.28, reach = Math.sqrt(Math.random()) * 110;
-    ctx.fillStyle = `hsl(${80 + Math.random() * 35},50%,${20 + Math.random() * 25}%)`;
-    ctx.beginPath();
-    ctx.ellipse(128 + Math.cos(angle) * reach, 128 + Math.sin(angle) * reach, 14, 6, Math.random() * 6.28, 0, 7);
-    ctx.fill();
-  }
-});
-const trunks = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.22, 0.45, 4.5, 10), paint(0x4a3628), world.trees.length);
-const leaves = new THREE.InstancedMesh(new THREE.PlaneGeometry(2.4, 2.4), new THREE.MeshStandardMaterial({ map: leaf, alphaTest: 0.5, side: THREE.DoubleSide, roughness: 1 }), world.trees.length * 30);
+const trunks = new THREE.InstancedMesh(new THREE.BoxGeometry(0.8, 4, 0.8), pixels(['#7a5230', '#6b4628', '#875c37']), world.trees.length);
+const leaves = new THREE.InstancedMesh(new THREE.BoxGeometry(1.2, 1.2, 1.2), pixels(['#3f9a35', '#37892e', '#4cae3f', '#2f7a28']), world.trees.length * 14);
 const helper = new THREE.Object3D();
+const crown = [[0,0,0],[1,0,0],[-1,0,0],[0,0,1],[0,0,-1],[1,0,1],[-1,0,-1],[1,0,-1],[-1,0,1],[0,1,0],[1,1,0],[-1,1,0],[0,1,1],[0,1,-1]];
 world.trees.forEach((t, i) => {
-  helper.position.set(t.x, 2.25, t.z);
-  helper.rotation.set(0, 0, 0);
+  helper.position.set(t.x, 2, t.z);
   helper.updateMatrix();
   trunks.setMatrixAt(i, helper.matrix);
-  for (let k = 0; k < 30; k++) {
-    helper.position.set(t.x + (Math.random() - 0.5) * 3.6, 4 + Math.random() * 2.6, t.z + (Math.random() - 0.5) * 3.6);
-    helper.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
+  crown.forEach(([x, y, z], k) => {
+    helper.position.set(t.x + x * 1.2, 4.4 + y * 1.2, t.z + z * 1.2);
     helper.updateMatrix();
-    leaves.setMatrixAt(i * 30 + k, helper.matrix);
-  }
+    leaves.setMatrixAt(i * 14 + k, helper.matrix);
+  });
 });
 trunks.castShadow = leaves.castShadow = true;
 scene.add(trunks, leaves);
-for (let i = 0; i < 28; i++) add(new THREE.SphereGeometry(35, 24, 12), paint(0x5f7350), Math.cos(i / 28 * 6.283) * 150, -18 - i % 3 * 5, Math.sin(i / 28 * 6.283) * 150);
+for (let i = 0; i < 28; i++) for (let step = 0; step < 3; step++) box(34 - step * 10, 6, 34 - step * 10, paint([0x5aa83f, 0x6cbc4c, 0x86cf62][step]), Math.cos(i / 28 * 6.283) * 150, step * 6 + i % 3 * 2 - 1, Math.sin(i / 28 * 6.283) * 150);
+const cloud = new THREE.MeshBasicMaterial({ color: 0xffffff, fog: false });
+for (let i = 0; i < 24; i++) box(10 + i % 4 * 5, 2.5, 7 + i % 3 * 3, cloud, Math.sin(i * 7.3) * 130, 48 + i % 3 * 4, Math.cos(i * 3.1) * 130).castShadow = false;
 const zone = add(new THREE.CylinderGeometry(1, 1, 30, 64, 1, true), new THREE.MeshBasicMaterial({ color: 0x9a4dff, transparent: true, opacity: 0.18, side: THREE.DoubleSide, depthWrite: false }), 0, 15, 0);
 zone.castShadow = false;
 
@@ -210,11 +185,10 @@ function make_gun(type, parent) {
 }
 function make_grenade(parent) {
   const group = new THREE.Group(), body = paint(0x46542c, 0.4, 0.6), metal = paint(0x8d9094, 0.9, 0.3);
-  add(new THREE.SphereGeometry(0.11, 16, 12), body, 0, 0, 0, group).scale.y = 1.3;
-  for (const y of [-0.05, 0.05]) add(new THREE.TorusGeometry(0.103, 0.006, 6, 24), paint(0x2c361c), 0, y, 0, group).rotation.x = Math.PI / 2;
-  add(new THREE.CylinderGeometry(0.035, 0.045, 0.07, 10), metal, 0, 0.17, 0, group);
+  add(new THREE.BoxGeometry(0.2, 0.2, 0.2), body, 0, 0, 0, group).scale.y = 1.3;
+  box(0.21, 0.05, 0.21, paint(0x2c361c), 0, 0, 0, group);
+  box(0.08, 0.07, 0.08, metal, 0, 0.17, 0, group);
   box(0.03, 0.17, 0.015, metal, 0.075, 0.13, 0, group).rotation.z = 0.45;
-  add(new THREE.TorusGeometry(0.035, 0.007, 6, 16), metal, -0.055, 0.2, 0, group);
   parent.add(group);
   return group;
 }
@@ -234,7 +208,6 @@ function text_sprite(text, width) {
   return sprite;
 }
 
-const soldier_file = await new GLTFLoader().loadAsync('/assets/Soldier.glb');
 const v = (x, y, z) => new THREE.Vector3(x, y, z);
 // rotate a bone so that its child lies along a world direction
 function point(bone, child, direction) {
@@ -255,21 +228,46 @@ function reach(upper, lower, end, target, pole) {
   point(upper, lower, line.clone().multiplyScalar(along).addScaledVector(bend, out));
   point(lower, end, target.clone().sub(lower.getWorldPosition(v())));
 }
+// blocky soldier built with the same joint names, so every pose still works
+function make_blocky(tint) {
+  const root = new THREE.Group(), bones = {};
+  const shirt = paint(tint), trousers = paint(0x35508c), skin = paint(0xe8b48a), boot = paint(0x3a2a1c), helmet = paint(0x4f7a32), eye = paint(0x1d1d28);
+  const joint = (name, parent, x, y, z) => {
+    const bone = new THREE.Object3D();
+    bone.position.set(x, y, z);
+    (parent ? bones[parent] : root).add(bone);
+    return bones[name] = bone;
+  };
+  joint('Hips', null, 0, 0.97, 0);
+  joint('Spine', 'Hips', 0, 0.18, 0);
+  joint('Spine1', 'Spine', 0, 0.18, 0);
+  joint('Spine2', 'Spine1', 0, 0.16, 0);
+  joint('Neck', 'Spine2', 0, 0.2, 0);
+  joint('Head', 'Neck', 0, 0.08, 0);
+  box(0.5, 0.62, 0.3, shirt, 0, 0.18, 0, bones.Spine);
+  box(0.52, 0.1, 0.32, boot, 0, -0.1, 0, bones.Spine);
+  box(0.5, 0.5, 0.5, skin, 0, 0.2, 0, bones.Head);
+  box(0.56, 0.2, 0.56, helmet, 0, 0.42, 0, bones.Head);
+  for (const x of [-0.11, 0.11]) box(0.09, 0.07, 0.02, eye, x, 0.22, 0.26, bones.Head);
+  for (const [side, name] of [[1, 'Left'], [-1, 'Right']]) {
+    joint(`${name}Arm`, 'Spine2', side * 0.34, 0.08, 0);
+    joint(`${name}ForeArm`, `${name}Arm`, 0, -0.32, 0);
+    joint(`${name}Hand`, `${name}ForeArm`, 0, -0.3, 0);
+    joint(`${name}UpLeg`, 'Hips', side * 0.14, 0, 0);
+    joint(`${name}Leg`, `${name}UpLeg`, 0, -0.45, 0);
+    joint(`${name}Foot`, `${name}Leg`, 0, -0.42, 0);
+    box(0.18, 0.34, 0.2, shirt, 0, -0.16, 0, bones[`${name}Arm`]);
+    box(0.17, 0.3, 0.18, skin, 0, -0.15, 0, bones[`${name}ForeArm`]);
+    box(0.25, 0.47, 0.26, trousers, 0, -0.22, 0, bones[`${name}UpLeg`]);
+    box(0.24, 0.44, 0.25, trousers, 0, -0.2, 0, bones[`${name}Leg`]);
+    box(0.26, 0.16, 0.34, boot, 0, -0.02, 0.05, bones[`${name}Foot`]);
+  }
+  return { root, bones };
+}
 function make_soldier(data) {
-  const group = new THREE.Group(), model = clone(soldier_file.scene);
-  model.rotation.y = Math.PI;
-  const bones = {}, rest = [];
-  model.traverse(part => {
-    if (part.isBone) {
-      bones[part.name.replace('mixamorig', '')] = part;
-      rest.push([part, part.position.clone(), part.quaternion.clone()]);
-    }
-    if (!part.isMesh) return;
-    part.castShadow = true;
-    part.frustumCulled = false;
-    part.material = part.material.clone();
-    part.material.color.setHex(tints[data.avatar || 0][1]);
-  });
+  const group = new THREE.Group(), blocky = make_blocky([0x3f8f4a, 0xd9a54a, 0x5aa9e6, 0xd9483b][data.avatar || 0]);
+  const model = blocky.root, bones = blocky.bones;
+  const rest = Object.values(bones).map(bone => [bone, bone.position.clone(), bone.quaternion.clone()]);
   const hand = new THREE.Group(), canvas = document.createElement('canvas');
   canvas.width = 256; canvas.height = 64;
   const label = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(canvas) }));
@@ -354,7 +352,7 @@ function update_soldier(data, dt) {
     s.gun = data.gun;
   }
   pose(s, data, dt);
-  s.label.position.y = [2.3, 1.75, 1][data.stance || 0];
+  s.label.position.y = [2.55, 2.0, 1.15][data.stance || 0];
   const health = Math.ceil(data.health);
   if (s.health === health) return;
   s.health = health;
@@ -390,7 +388,7 @@ const smoke = new THREE.MeshBasicMaterial({ color: 0xb9ac95, transparent: true, 
 const blood = new THREE.MeshBasicMaterial({ color: 0x8c1010 });
 const brass = new THREE.MeshStandardMaterial({ color: 0xd4a94a, metalness: 1, roughness: 0.3 });
 const streak = new THREE.MeshBasicMaterial({ color: 0xfff1cf, transparent: true, opacity: 0.55, depthWrite: false });
-const spark = new THREE.SphereGeometry(1, 6, 4);
+const spark = new THREE.BoxGeometry(1.6, 1.6, 1.6);
 function piece(geometry, material, position) {
   const mesh = new THREE.Mesh(geometry, material);
   mesh.position.copy(position);
@@ -437,7 +435,7 @@ function tracer(from, end, yaw, flesh) {
 }
 function explode(message) {
   const grenade = make_grenade(scene), { from } = message;
-  const blast = add(new THREE.SphereGeometry(1, 24, 16), new THREE.MeshBasicMaterial({ color: 0xff8a1e, transparent: true, depthWrite: false }), message.x, message.y, message.z);
+  const blast = add(new THREE.BoxGeometry(1.6, 1.6, 1.6), new THREE.MeshBasicMaterial({ color: 0xff8a1e, transparent: true, depthWrite: false }), message.x, message.y, message.z);
   blast.visible = blast.castShadow = false;
   let banged = false;
   effects.push({ time: 0, meshes: [grenade, blast], step: t => {
@@ -677,6 +675,7 @@ function render(now) {
   camera.fov = zooming && me?.alive ? guns[me.gun]?.fov || 50 : 70;
   camera.updateProjectionMatrix();
   zone.scale.set(radius, 1, radius);
+  items.forEach(item => item.group.position.y = item.y + 0.55 + Math.sin(now / 350 + item.id) * 0.12);
   items.forEach(item => item.label.visible = camera.position.distanceTo(item.group.position) < 18);
   effects = effects.filter(effect => {
     if (!effect.step(effect.time += dt)) return true;
